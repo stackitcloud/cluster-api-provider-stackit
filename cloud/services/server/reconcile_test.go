@@ -12,6 +12,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -168,88 +169,95 @@ func lookup(m map[string]any, key string) any {
 
 func TestServiceReconcile(t *testing.T) {
 	t.Run("creates server with bootVolume and expected payload when not found", func(t *testing.T) {
-		var (
-			createPayload  map[string]any
-			recordedServer *server.Server
-			wasCreated     bool
-		)
-		spec := server.ServerSpec{
-			Name:             "node-0",
-			MachineType:      "c2i.2",
-			ImageID:          testImageID,
-			AvailabilityZone: "eu01-1",
-			SSHKeyName:       "default",
-			NetworkID:        testNetworkID,
-			SecurityGroups:   []string{testSecurityGroupID},
-			UserData:         []byte("#cloud-config\n"),
-			RootVolume: server.RootVolume{
-				SizeGiB:             50,
-				PerformanceClass:    "storage_premium_perf6",
-				DeleteOnTermination: true,
-			},
-			Tags: map[string]string{"cluster": "test"},
-			SetServer: func(srv *server.Server, created bool) {
-				recordedServer = srv
-				wasCreated = created
-			},
-		}
-
-		svc := newTestService(t, spec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers"):
-				if got := r.URL.Query().Get("label_selector"); got != "cluster=test" {
-					t.Fatalf("label_selector = %q, want cluster=test", got)
-				}
-				if got := r.URL.Query().Get("details"); got != testBoolTrue {
-					t.Fatalf("details = %q, want true", got)
-				}
-				writeJSON(t, w, map[string]any{"items": []any{}})
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/servers"):
-				createPayload = readJSON(t, r)
-				writeJSON(t, w, map[string]any{
-					"id":               testServerID,
-					"machineType":      "c2i.2",
-					"name":             "node-0",
-					"status":           "ACTIVE",
-					"availabilityZone": "eu01-1",
-				})
-			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/"+testServerID+"/nics"):
-				writeJSON(t, w, map[string]any{
-					"items": []any{
-						map[string]any{"ipv4": "10.0.0.10", "ipv6": "fd00::10"},
+		for name, userData := range map[string][]byte{
+			"cloud-init": []byte("#cloud-config\n"),
+			"ignition":   []byte("{\n  \"ignition\": {\"version\": \"3.2.0\"}\n}\n"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				var (
+					createPayload  map[string]any
+					recordedServer *server.Server
+					wasCreated     bool
+				)
+				spec := server.ServerSpec{
+					Name:             "node-0",
+					MachineType:      "c2i.2",
+					ImageID:          testImageID,
+					AvailabilityZone: "eu01-1",
+					SSHKeyName:       "default",
+					NetworkID:        testNetworkID,
+					SecurityGroups:   []string{testSecurityGroupID},
+					UserData:         userData,
+					RootVolume: server.RootVolume{
+						SizeGiB:             50,
+						PerformanceClass:    "storage_premium_perf6",
+						DeleteOnTermination: true,
 					},
-				})
-			default:
-				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
-			}
-		}))
+					Tags: map[string]string{"cluster": "test"},
+					SetServer: func(srv *server.Server, created bool) {
+						recordedServer = srv
+						wasCreated = created
+					},
+				}
 
-		if err := svc.Reconcile(context.Background()); err != nil {
-			t.Fatalf("Reconcile() error = %v", err)
-		}
-		if !wasCreated {
-			t.Fatal("SetServer created = false, want true")
-		}
-		if recordedServer == nil || recordedServer.ID != testServerID || recordedServer.Name != "node-0" || recordedServer.State != "ACTIVE" {
-			t.Fatalf("recordedServer = %#v", recordedServer)
-		}
-		if len(recordedServer.Addresses) != 2 {
-			t.Fatalf("recordedServer.Addresses = %#v, want 2 addresses", recordedServer.Addresses)
-		}
+				svc := newTestService(t, spec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers"):
+						if got := r.URL.Query().Get("label_selector"); got != "cluster=test" {
+							t.Fatalf("label_selector = %q, want cluster=test", got)
+						}
+						if got := r.URL.Query().Get("details"); got != testBoolTrue {
+							t.Fatalf("details = %q, want true", got)
+						}
+						writeJSON(t, w, map[string]any{"items": []any{}})
+					case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/servers"):
+						createPayload = readJSON(t, r)
+						writeJSON(t, w, map[string]any{
+							"id":               testServerID,
+							"machineType":      "c2i.2",
+							"name":             "node-0",
+							"status":           "ACTIVE",
+							"availabilityZone": "eu01-1",
+						})
+					case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/"+testServerID+"/nics"):
+						writeJSON(t, w, map[string]any{
+							"items": []any{
+								map[string]any{"ipv4": "10.0.0.10", "ipv6": "fd00::10"},
+							},
+						})
+					default:
+						t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+					}
+				}))
 
-		assertStringField(t, createPayload, "name", "node-0")
-		assertStringField(t, createPayload, "machineType", "c2i.2")
-		assertFieldAbsent(t, createPayload, "imageId")
-		assertStringField(t, createPayload, "availabilityZone", "eu01-1")
-		assertStringField(t, createPayload, "keypairName", "default")
-		assertStringField(t, createPayload, "userData", "I2Nsb3VkLWNvbmZpZwo=")
-		assertBoolField(t, createPayload, "configDrive", true)
-		assertNestedStringField(t, createPayload, []string{"labels", "cluster"}, "test")
-		assertNestedStringField(t, createPayload, []string{"networking", "networkId"}, testNetworkID)
-		assertNestedStringField(t, createPayload, []string{"bootVolume", "performanceClass"}, "storage_premium_perf6")
-		assertNestedStringField(t, createPayload, []string{"bootVolume", "source", "id"}, testImageID)
-		assertNestedStringField(t, createPayload, []string{"bootVolume", "source", "type"}, "image")
-		assertNestedNumberField(t, createPayload, []string{"bootVolume", "size"}, 50)
+				if err := svc.Reconcile(context.Background()); err != nil {
+					t.Fatalf("Reconcile() error = %v", err)
+				}
+				if !wasCreated {
+					t.Fatal("SetServer created = false, want true")
+				}
+				if recordedServer == nil || recordedServer.ID != testServerID || recordedServer.Name != "node-0" || recordedServer.State != "ACTIVE" {
+					t.Fatalf("recordedServer = %#v", recordedServer)
+				}
+				if len(recordedServer.Addresses) != 2 {
+					t.Fatalf("recordedServer.Addresses = %#v, want 2 addresses", recordedServer.Addresses)
+				}
+
+				assertStringField(t, createPayload, "name", "node-0")
+				assertStringField(t, createPayload, "machineType", "c2i.2")
+				assertFieldAbsent(t, createPayload, "imageId")
+				assertStringField(t, createPayload, "availabilityZone", "eu01-1")
+				assertStringField(t, createPayload, "keypairName", "default")
+				assertStringField(t, createPayload, "userData", base64.StdEncoding.EncodeToString(userData))
+				assertBoolField(t, createPayload, "configDrive", true)
+				assertNestedStringField(t, createPayload, []string{"labels", "cluster"}, "test")
+				assertNestedStringField(t, createPayload, []string{"networking", "networkId"}, testNetworkID)
+				assertNestedStringField(t, createPayload, []string{"bootVolume", "performanceClass"}, "storage_premium_perf6")
+				assertNestedStringField(t, createPayload, []string{"bootVolume", "source", "id"}, testImageID)
+				assertNestedStringField(t, createPayload, []string{"bootVolume", "source", "type"}, "image")
+				assertNestedNumberField(t, createPayload, []string{"bootVolume", "size"}, 50)
+			})
+		}
 	})
 
 	t.Run("creates server with imageId when rootVolume size and performanceClass are unset", func(t *testing.T) {
