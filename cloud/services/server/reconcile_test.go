@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -233,8 +234,14 @@ func TestServiceReconcile(t *testing.T) {
 		if recordedServer == nil || recordedServer.ID != testServerID || recordedServer.Name != "node-0" || recordedServer.State != "ACTIVE" {
 			t.Fatalf("recordedServer = %#v", recordedServer)
 		}
-		if len(recordedServer.Addresses) != 2 {
-			t.Fatalf("recordedServer.Addresses = %#v, want 2 addresses", recordedServer.Addresses)
+		wantAddresses := []server.Address{
+			{Type: server.AddressTypeInternalIP, Address: "10.0.0.10"},
+			{Type: server.AddressTypeInternalIP, Address: "fd00::10"},
+			{Type: server.AddressTypeHostname, Address: "node-0"},
+			{Type: server.AddressTypeInternalDNS, Address: "node-0"},
+		}
+		if !reflect.DeepEqual(recordedServer.Addresses, wantAddresses) {
+			t.Fatalf("recordedServer.Addresses = %#v, want %#v", recordedServer.Addresses, wantAddresses)
 		}
 
 		assertStringField(t, createPayload, "name", "node-0")
@@ -286,6 +293,51 @@ func TestServiceReconcile(t *testing.T) {
 		}
 		assertStringField(t, createPayload, "imageId", testImageID)
 		assertFieldAbsent(t, createPayload, "bootVolume")
+	})
+
+	t.Run("does not add Hostname or InternalDNS when server name is empty", func(t *testing.T) {
+		var recordedServer *server.Server
+		spec := server.ServerSpec{
+			ID:          testServerID,
+			Name:        "node-0",
+			MachineType: "c2i.2",
+			ImageID:     testImageID,
+			NetworkID:   testNetworkID,
+			Tags:        map[string]string{"cluster": "test"},
+			SetServer: func(srv *server.Server, _ bool) {
+				recordedServer = srv
+			},
+		}
+
+		svc := newTestService(t, spec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/"+testServerID):
+				writeJSON(t, w, map[string]any{
+					"id":          testServerID,
+					"machineType": "c2i.2",
+					"name":        "",
+					"status":      "ACTIVE",
+				})
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/"+testServerID+"/nics"):
+				writeJSON(t, w, map[string]any{
+					"items": []any{
+						map[string]any{"ipv4": "10.0.0.10"},
+					},
+				})
+			default:
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+			}
+		}))
+
+		if err := svc.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+		wantAddresses := []server.Address{
+			{Type: server.AddressTypeInternalIP, Address: "10.0.0.10"},
+		}
+		if !reflect.DeepEqual(recordedServer.Addresses, wantAddresses) {
+			t.Fatalf("recordedServer.Addresses = %#v, want %#v", recordedServer.Addresses, wantAddresses)
+		}
 	})
 }
 
