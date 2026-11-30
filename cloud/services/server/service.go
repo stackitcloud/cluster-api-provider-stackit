@@ -41,6 +41,14 @@ type Address struct {
 	Address string
 }
 
+// Well-known server address types matching Cluster API MachineAddress conventions.
+// https://cluster-api.sigs.k8s.io/reference/api/crd-api-reference.html?highlight=InternalIP#machineaddress
+const (
+	AddressTypeInternalIP  = "InternalIP"
+	AddressTypeHostname    = "Hostname"
+	AddressTypeInternalDNS = "InternalDNS"
+)
+
 // RootVolume describes the root disk of a VM.
 type RootVolume struct {
 	SizeGiB             int

@@ -204,7 +204,7 @@ func (c *Client) createServerEntry(input server.ServerSpec) *serverEntry {
 		State:            "ACTIVE",
 		AvailabilityZone: zone,
 		Addresses: []server.Address{
-			{Type: "InternalIP", Address: "10.0.0.10"},
+			{Type: server.AddressTypeInternalIP, Address: "10.0.0.10"},
 		},
 	}
 	entry := &serverEntry{
