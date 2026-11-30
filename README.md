@@ -13,12 +13,6 @@
 
 Kubernetes-native declarative infrastructure for STACKIT.
 
-> ### ⚠️ WARNING ⚠️ 
-> 
-> **`cluster-api-provider-stackit` is still in active development.**
-> 
-> Use at your own risk.
-
 ## What is the Cluster API Provider STACKIT
 
 The [Cluster API](https://cluster-api.sigs.k8s.io/introduction) brings declarative, Kubernetes-style APIs to cluster creation, configuration and management.
@@ -36,7 +30,7 @@ Use `make serve-book` to serve the book locally from this repository.
 ## Install with clusterctl
 
 Create `clusterctl.yaml` with the published release URL. Replace `<version>`
-with the release tag you want to install (e.g. `v0.1.0-alpha.5`).
+with the release tag you want to install (e.g. `v0.1.0`).
 
 ```yaml
 providers:
