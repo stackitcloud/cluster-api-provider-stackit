@@ -14,6 +14,7 @@ RELEASE_ASSETS := \
 	cluster-template-bastion.yaml \
 	cluster-template-development.yaml \
 	cluster-template-flatcar-workers.yaml \
+	cluster-template-managed-network.yaml \
 	cluster-template-topology.yaml \
 	cilium-values.yaml \
 	cloud-provider-stackit.yaml \
@@ -268,6 +269,7 @@ release-templates: ## Copy release templates.
 	cp templates/cluster-template-bastion.yaml "$(RELEASE_DIR)/"
 	cp templates/cluster-template-development.yaml "$(RELEASE_DIR)/"
 	cp templates/cluster-template-flatcar-workers.yaml "$(RELEASE_DIR)/"
+	cp templates/cluster-template-managed-network.yaml "$(RELEASE_DIR)/"
 	cp templates/cluster-template-topology.yaml "$(RELEASE_DIR)/"
 	cp templates/addons/cilium-values.yaml "$(RELEASE_DIR)/"
 	cp templates/addons/cloud-provider-stackit.yaml "$(RELEASE_DIR)/"

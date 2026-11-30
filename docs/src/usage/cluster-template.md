@@ -3,9 +3,9 @@
 CAPSTK provides clusterctl templates under `templates/` for various workload cluster configurations:
 
 - `templates/cluster-template.yaml`: Default template using a pre-existing (Bring-Your-Own / BYO) STACKIT network.
-- `templates/cluster-template-managed-network.yaml`: Managed network template where CAPSTK automatically creates and manages a dedicated `/24` STACKIT network.
 - `templates/cluster-template-bastion.yaml`: Enables an optional provider-managed SSH bastion host.
 - `templates/cluster-template-flatcar-workers.yaml`: Mixed OS cluster with Flatcar Linux worker nodes.
+- `templates/cluster-template-managed-network.yaml`: Managed network template where CAPSTK automatically creates and manages a dedicated `/24` STACKIT network.
 - `templates/cluster-template-topology.yaml`: ClusterClass topology-based cluster.
 
 ## Resource Manifest Breakdown

@@ -15,6 +15,7 @@ This creates a flat `dist/release/` directory containing:
 - `cluster-template-bastion.yaml`
 - `cluster-template-development.yaml`
 - `cluster-template-flatcar-workers.yaml`
+- `cluster-template-managed-network.yaml`
 - `cluster-template-topology.yaml`
 - `cilium-values.yaml`
 - `cloud-provider-stackit.yaml`
