@@ -12,7 +12,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -22,7 +24,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	infrav1 "github.com/stackitcloud/cluster-api-provider-stackit/api/v1alpha1"
@@ -34,6 +38,12 @@ import (
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/shared"
 	"github.com/stackitcloud/cluster-api-provider-stackit/scope"
 )
+
+type dummyConn struct {
+	net.Conn
+}
+
+func (dummyConn) Close() error { return nil }
 
 var _ = Describe("StackitCluster Controller", func() {
 	const namespace = "default"
@@ -206,12 +216,18 @@ var _ = Describe("StackitCluster Controller", func() {
 		expectCondition(got.Status.Conditions, infrav1.ClusterNetworkReadyCondition, metav1.ConditionFalse, "NetworkInUse")
 	})
 
-	It("uses an externally provided control plane endpoint when load balancer creation is disabled", func() {
+	It("uses an externally provided control plane endpoint when load balancer creation is disabled and initializes control plane", func() {
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
 		got.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "198.51.100.10", Port: 6443}
 		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+		var dialedAddr string
+		reconciler.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialedAddr = addr
+			return dummyConn{}, nil
+		}
 
 		result, err := reconciler.Reconcile(ctx, request)
 		Expect(err).NotTo(HaveOccurred())
@@ -222,6 +238,95 @@ var _ = Describe("StackitCluster Controller", func() {
 		Expect(got.Status.APIServerEndpoint.Host).To(Equal("198.51.100.10"))
 		Expect(fakeCloud.LoadBalancerCount()).To(Equal(0))
 		expectCondition(got.Status.Conditions, infrav1.ClusterLoadBalancerReadyCondition, metav1.ConditionTrue, "Skipped")
+		Expect(dialedAddr).To(Equal("198.51.100.10:6443"))
+
+		ownerCluster := &clusterv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		Expect(ownerCluster.Status.Initialization.ControlPlaneInitialized).NotTo(BeNil())
+		Expect(*ownerCluster.Status.Initialization.ControlPlaneInitialized).To(BeTrue())
+		expectCondition(ownerCluster.Status.Conditions, clusterv1.ClusterControlPlaneInitializedCondition, metav1.ConditionTrue, clusterv1.ClusterControlPlaneInitializedReason)
+	})
+
+	It("returns an error for backoff when external control plane endpoint connectivity check fails", func() {
+		got := &infrav1.StackitCluster{}
+		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
+		got.Spec.APIServerLoadBalancer.Enabled = false
+		got.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "198.51.100.10", Port: 6443}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+		reconciler.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return nil, errors.New("connection refused")
+		}
+
+		_, err := reconciler.Reconcile(ctx, request)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("verify control plane endpoint connectivity 198.51.100.10:6443"))
+
+		ownerCluster := &clusterv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		Expect(ptr.Deref(ownerCluster.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
+	})
+
+	It("skips connectivity check when control plane is already initialized", func() {
+		got := &infrav1.StackitCluster{}
+		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
+		got.Spec.APIServerLoadBalancer.Enabled = false
+		got.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "198.51.100.10", Port: 6443}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+		ownerCluster := &clusterv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		patch := client.MergeFrom(ownerCluster.DeepCopy())
+		ownerCluster.Status.Initialization.ControlPlaneInitialized = new(true)
+		meta.SetStatusCondition(&ownerCluster.Status.Conditions, metav1.Condition{
+			Type:               clusterv1.ClusterControlPlaneInitializedCondition,
+			Status:             metav1.ConditionTrue,
+			Reason:             clusterv1.ClusterControlPlaneInitializedReason,
+			ObservedGeneration: ownerCluster.Generation,
+		})
+		Expect(k8sClient.Status().Patch(ctx, ownerCluster, patch)).To(Succeed())
+
+		dialCalled := false
+		reconciler.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalled = true
+			return nil, errors.New("unexpected dial")
+		}
+
+		result, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(reconcile.Result{}))
+		Expect(dialCalled).To(BeFalse())
+	})
+
+	It("skips control plane initialization when cluster has a controlPlaneRef", func() {
+		ownerCluster := &clusterv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		ownerCluster.Spec.ControlPlaneRef = clusterv1.ContractVersionedObjectReference{
+			APIGroup: "controlplane.cluster.x-k8s.io",
+			Kind:     "KubeadmControlPlane",
+			Name:     clusterName + "-cp",
+		}
+		Expect(k8sClient.Update(ctx, ownerCluster)).To(Succeed())
+
+		got := &infrav1.StackitCluster{}
+		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
+		got.Spec.APIServerLoadBalancer.Enabled = false
+		got.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "198.51.100.20", Port: 6443}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+		dialCalled := false
+		reconciler.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalled = true
+			return nil, errors.New("unexpected dial")
+		}
+
+		result, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(reconcile.Result{}))
+		Expect(dialCalled).To(BeFalse())
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		Expect(ptr.Deref(ownerCluster.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
 	})
 
 	It("creates the bastion and publishes its public IP when enabled", func() {

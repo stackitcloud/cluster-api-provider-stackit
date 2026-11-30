@@ -374,6 +374,89 @@ var _ = Describe("Manager", Ordered, func() {
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
 
+		It("should verify external control plane connectivity and mark Cluster initialized", func() {
+			if os.Getenv("STACKIT_E2E_SELF_AWARENESS") != "true" {
+				Skip("set STACKIT_E2E_SELF_AWARENESS=true to run the control plane self-awareness e2e test")
+			}
+
+			ns := envDefault("STACKIT_E2E_NAMESPACE", "default")
+			projectID := requiredEnv("STACKIT_PROJECT_ID")
+			region := envDefault("STACKIT_REGION", "eu01")
+			networkID := requiredEnv("STACKIT_NETWORK_ID")
+			credsName := envDefault("STACKIT_CREDENTIALS_SECRET_NAME", "stackit-credentials")
+			credsNS := envDefault("STACKIT_CREDENTIALS_SECRET_NAMESPACE", ns)
+			clusterName := fmt.Sprintf("stackit-e2e-self-aware-%d", time.Now().Unix())
+
+			fixture := fmt.Sprintf(`apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: StackitCluster
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  projectID: %[3]s
+  region: %[4]s
+  credentialsSecretRef:
+    name: %[5]s
+    namespace: %[6]s
+  network:
+    id: %[7]s
+  apiServerLoadBalancer:
+    enabled: false
+  controlPlaneEndpoint:
+    host: 127.0.0.1
+    port: 16443
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  infrastructureRef:
+    apiGroup: infrastructure.cluster.x-k8s.io
+    kind: StackitCluster
+    name: %[1]s
+`, clusterName, ns, projectID, region, credsName, credsNS, networkID)
+
+			fixturePath := writeTempManifest("stackit-self-aware-e2e-*.yaml", fixture)
+			defer func() {
+				cmd := exec.Command("kubectl", "delete", "cluster", clusterName, "-n", ns, "--ignore-not-found", "--wait=true", "--timeout=5m")
+				_, _ = utils.Run(cmd)
+				cmd = exec.Command("kubectl", "delete", "stackitcluster", clusterName, "-n", ns, "--ignore-not-found", "--wait=true", "--timeout=5m")
+				_, _ = utils.Run(cmd)
+				_ = os.Remove(fixturePath)
+			}()
+
+			By("applying a Cluster and StackitCluster with an unreachable controlPlaneEndpoint")
+			Eventually(func(g Gomega) {
+				cmd := exec.Command("kubectl", "apply", "-f", fixturePath)
+				_, err := utils.Run(cmd)
+				g.Expect(err).NotTo(HaveOccurred(), "Failed to apply self-awareness fixture")
+			}, 2*time.Minute, 3*time.Second).Should(Succeed())
+
+			By("verifying Cluster stays uninitialized while endpoint dial fails")
+			Consistently(func(g Gomega) {
+				cpInit := kubectlOutput(g, "get", "cluster", clusterName, "-n", ns, "-o", "jsonpath={.status.initialization.controlPlaneInitialized}")
+				g.Expect(cpInit).NotTo(Equal("true"))
+			}, 10*time.Second, 2*time.Second).Should(Succeed())
+
+			By("updating controlPlaneEndpoint to the reachable in-cluster API server")
+			cmd := exec.Command("kubectl", "patch", "stackitcluster", clusterName, "-n", ns, "--type=merge",
+				"-p", `{"spec":{"controlPlaneEndpoint":{"host":"kubernetes.default.svc","port":443}}}`)
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to patch controlPlaneEndpoint")
+
+			By("verifying StackitCluster becomes Ready and Cluster controlPlaneInitialized is patched to true")
+			Eventually(func(g Gomega) {
+				ready := kubectlOutput(g, "get", "stackitcluster", clusterName, "-n", ns, "-o", "jsonpath={.status.ready}")
+				g.Expect(ready).To(Equal("true"))
+				cpInit := kubectlOutput(g, "get", "cluster", clusterName, "-n", ns, "-o", "jsonpath={.status.initialization.controlPlaneInitialized}")
+				g.Expect(cpInit).To(Equal("true"))
+				condStatus := kubectlOutput(g, "get", "cluster", clusterName, "-n", ns, "-o", "jsonpath={.status.conditions[?(@.type=='ControlPlaneInitialized')].status}")
+				g.Expect(condStatus).To(Equal("True"))
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		})
+
 		It("should create and delete a real STACKIT VM for a workload Cluster Machine", func() {
 			if os.Getenv("STACKIT_E2E_CREATE_VMS") != "true" {
 				Skip("set STACKIT_E2E_CREATE_VMS=true to run the real STACKIT VM lifecycle e2e test")
@@ -1315,8 +1398,8 @@ spec:
   apiServerLoadBalancer:
     enabled: false
   controlPlaneEndpoint:
-    host: 203.0.113.10
-    port: 6443
+    host: kubernetes.default.svc
+    port: 443
 ---
 apiVersion: v1
 kind: Secret
@@ -1605,8 +1688,8 @@ spec:
   apiServerLoadBalancer:
     enabled: false
   controlPlaneEndpoint:
-    host: 203.0.113.10
-    port: 6443
+    host: kubernetes.default.svc
+    port: 443
 ---
 apiVersion: v1
 kind: Secret
