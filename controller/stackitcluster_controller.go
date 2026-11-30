@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	clusterutil "sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/annotations"
 	"sigs.k8s.io/cluster-api/util/collections"
 	"sigs.k8s.io/cluster-api/util/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -99,6 +100,12 @@ func (r *StackitClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	// An external controller owns this infrastructure object's lifecycle and
+	// status. Do not add finalizers, patch conditions, or access cloud resources.
+	if annotations.IsExternallyManaged(stackitCluster) {
+		log.V(1).Info("Skipping externally managed StackitCluster")
+		return ctrl.Result{}, nil
 	}
 
 	cluster, err := clusterutil.GetOwnerCluster(ctx, r.Client, stackitCluster.ObjectMeta)
@@ -478,21 +485,11 @@ func (r *StackitClusterReconciler) reconcileDelete(ctx context.Context, clusterS
 	// tolerate NotFound.
 	cloudClient, err := util.BuildCloudClient(ctx, r.Client, r.CloudClientFactory, stackitCluster)
 	if err != nil {
-		// A missing credentials Secret cannot be recovered from and commonly
-		// disappears first during namespace teardown, so finalize and make the
-		// possible leak loud rather than stranding the cluster in Terminating.
-		// Every other credentials problem is fixable and keeps retrying.
-		if apierrors.IsNotFound(err) {
-			log.Error(err, "Credentials secret is gone; finalizing without cloud cleanup", "cluster", stackitCluster.Name)
-			record.Warnf(stackitCluster, "CleanupSkipped",
-				"Credentials Secret is gone; finalizing without cloud cleanup. "+
-					"Any remaining STACKIT resources for this cluster must be removed manually: %v", err)
-			controllerutil.RemoveFinalizer(stackitCluster, infrav1.ClusterFinalizer)
-			return ctrl.Result{}, nil
-		}
 		log.Error(err, "Failed to build cloud client for cluster deletion", "cluster", stackitCluster.Name)
 		record.Warnf(stackitCluster, "InvalidCredentials",
 			"Failed to build cloud client for deletion: %v", err)
+		// A missing or invalid Secret can be restored. Retain the finalizer
+		// until the cloud confirms that provider-owned resources are removed.
 		return clusterScope.CredentialFailureResult(
 			err,
 			credentialsRetryRequeueAfter,

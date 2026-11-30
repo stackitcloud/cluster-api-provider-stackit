@@ -14,6 +14,7 @@
   - [OS Images](topics/images.md)
   - [Accessing VM instances](topics/accessing-vm-instances.md)
   - [HA, Availability Zones & Failure Domains](topics/failure-domains.md)
+  - [Hosted control planes](topics/hosted-control-planes.md)
   - [IAM Permissions Used](topics/iam-permissions.md)
 - [Developer Guide](development/index.md)
   - [Architecture](development/architecture.md)

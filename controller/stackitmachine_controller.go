@@ -132,7 +132,7 @@ func (r *StackitMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	machineScope.SetPausedCondition(false, "")
 
 	if !stackitMachine.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.reconcileDelete(ctx, machineScope)
+		return r.reconcileDelete(ctx, machineScope)
 	}
 	return r.reconcileNormal(ctx, machineScope)
 }
@@ -294,7 +294,7 @@ func validateMachineAvailabilityZone(machineScope *scope.MachineScope) error {
 	return nil
 }
 
-func (r *StackitMachineReconciler) reconcileDelete(ctx context.Context, machineScope *scope.MachineScope) error {
+func (r *StackitMachineReconciler) reconcileDelete(ctx context.Context, machineScope *scope.MachineScope) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	stackitMachine := machineScope.StackitMachine
 
@@ -302,27 +302,16 @@ func (r *StackitMachineReconciler) reconcileDelete(ctx context.Context, machineS
 	// deletion asks the cloud before dropping the finalizer.
 	cloudClient, err := util.BuildCloudClient(ctx, r.Client, r.CloudClientFactory, machineScope.StackitCluster)
 	if err != nil {
-		// A missing credentials Secret cannot be recovered from and commonly
-		// disappears first during namespace teardown, so finalize and make the
-		// possible leak loud rather than stranding the Machine in Terminating.
-		// Every other credentials problem is fixable and keeps retrying.
-		if apierrors.IsNotFound(err) {
-			log.Error(err, "Credentials secret is gone; finalizing without cloud cleanup", "machine", stackitMachine.Name)
-			record.Warnf(stackitMachine, "CleanupSkipped",
-				"Credentials Secret is gone; finalizing without cloud cleanup. "+
-					"Any remaining STACKIT server for this machine must be removed manually: %v", err)
-			controllerutil.RemoveFinalizer(stackitMachine, infrav1.MachineFinalizer)
-			return nil
-		}
 		log.Error(err, "Failed to build cloud client for machine deletion", "machine", stackitMachine.Name)
 		record.Warnf(stackitMachine, "InvalidCredentials",
 			"Failed to build cloud client for deletion: %v", err)
-		_, resultErr := machineScope.CredentialFailureResult(
+		// Credentials can be restored. Keep the finalizer until cloud cleanup
+		// succeeds, and propagate timed retries for invalid credentials too.
+		return machineScope.CredentialFailureResult(
 			err,
 			credentialsRetryRequeueAfter,
 			infrav1.MachineCredentialsReadyCondition,
 		)
-		return resultErr
 	}
 
 	machineScope.SetCloudClient(cloudClient)
@@ -331,7 +320,7 @@ func (r *StackitMachineReconciler) reconcileDelete(ctx context.Context, machineS
 		log.Error(err, "Failed to delete server", "machine", stackitMachine.Name, "instanceID", instanceID)
 		record.Warnf(stackitMachine, "FailedDeleteInstance",
 			"Failed to delete server %s: %v", instanceID, err)
-		return err
+		return ctrl.Result{}, err
 	}
 	if instanceID != "" {
 		record.Eventf(
@@ -339,7 +328,7 @@ func (r *StackitMachineReconciler) reconcileDelete(ctx context.Context, machineS
 		)
 	}
 	controllerutil.RemoveFinalizer(stackitMachine, infrav1.MachineFinalizer)
-	return nil
+	return ctrl.Result{}, nil
 }
 
 func (r *StackitMachineReconciler) fetchBootstrapData(ctx context.Context, machine *clusterv1.Machine) ([]byte, metav1.ConditionStatus, string, string) {
