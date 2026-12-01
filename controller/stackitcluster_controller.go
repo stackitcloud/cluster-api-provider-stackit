@@ -573,11 +573,10 @@ func (r *StackitClusterReconciler) reconcileDelete(ctx context.Context, clusterS
 }
 
 func isExternalControlPlane(cluster *clusterv1.Cluster, stackitCluster *infrav1.StackitCluster) bool {
-	if cluster == nil || cluster.Spec.ControlPlaneRef.IsDefined() {
-		return false
-	}
-	return !stackitCluster.Spec.APIServerLoadBalancer.Enabled &&
-		(stackitCluster.Spec.ControlPlaneEndpoint.Host != "" || cluster.Spec.ControlPlaneEndpoint.Host != "")
+	return cluster != nil &&
+		!cluster.Spec.ControlPlaneRef.IsDefined() &&
+		!stackitCluster.Spec.APIServerLoadBalancer.Enabled &&
+		stackitCluster.Spec.ControlPlaneEndpoint.Host != ""
 }
 
 func (r *StackitClusterReconciler) ensureControlPlaneInitialized(ctx context.Context, clusterScope *scope.ClusterScope) error {
@@ -593,16 +592,6 @@ func (r *StackitClusterReconciler) ensureControlPlaneInitialized(ctx context.Con
 	}
 
 	endpoint := stackitCluster.Spec.ControlPlaneEndpoint
-	if endpoint.Host == "" && cluster.Spec.ControlPlaneEndpoint.Host != "" {
-		endpoint = cluster.Spec.ControlPlaneEndpoint
-	}
-	if endpoint.Host == "" && stackitCluster.Status.APIServerEndpoint.Host != "" {
-		endpoint = stackitCluster.Status.APIServerEndpoint
-	}
-	if endpoint.Host == "" {
-		return nil
-	}
-
 	port := endpoint.Port
 	if port == 0 {
 		port = loadbalancer.DefaultAPIServerPort
