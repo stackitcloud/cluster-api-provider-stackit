@@ -54,6 +54,7 @@ import (
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/loadbalancer"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/network"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/shared"
+	"github.com/stackitcloud/cluster-api-provider-stackit/feature"
 	"github.com/stackitcloud/cluster-api-provider-stackit/scope"
 	"github.com/stackitcloud/cluster-api-provider-stackit/util"
 )
@@ -573,7 +574,8 @@ func (r *StackitClusterReconciler) reconcileDelete(ctx context.Context, clusterS
 }
 
 func isExternalControlPlane(cluster *clusterv1.Cluster, stackitCluster *infrav1.StackitCluster) bool {
-	return cluster != nil &&
+	return feature.Gates.Enabled(feature.ControlPlaneSelfAwareness) &&
+		cluster != nil &&
 		!cluster.Spec.ControlPlaneRef.IsDefined() &&
 		!stackitCluster.Spec.APIServerLoadBalancer.Enabled &&
 		stackitCluster.Spec.ControlPlaneEndpoint.Host != ""

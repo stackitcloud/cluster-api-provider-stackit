@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +37,7 @@ import (
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/securitygroup"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/server"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/shared"
+	"github.com/stackitcloud/cluster-api-provider-stackit/feature"
 	"github.com/stackitcloud/cluster-api-provider-stackit/scope"
 )
 
@@ -216,7 +218,37 @@ var _ = Describe("StackitCluster Controller", func() {
 		expectCondition(got.Status.Conditions, infrav1.ClusterNetworkReadyCondition, metav1.ConditionFalse, "NetworkInUse")
 	})
 
+	It("skips control plane initialization when ControlPlaneSelfAwareness feature gate is disabled", func() {
+		got := &infrav1.StackitCluster{}
+		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
+		got.Spec.APIServerLoadBalancer.Enabled = false
+		got.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "198.51.100.10", Port: 6443}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+		dialCalled := false
+		reconciler.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalled = true
+			return nil, errors.New("unexpected dial")
+		}
+
+		result, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(reconcile.Result{}))
+		Expect(dialCalled).To(BeFalse())
+
+		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
+		Expect(got.Status.Ready).To(BeTrue())
+		Expect(got.Status.APIServerEndpoint.Host).To(Equal("198.51.100.10"))
+		Expect(fakeCloud.LoadBalancerCount()).To(Equal(0))
+		expectCondition(got.Status.Conditions, infrav1.ClusterLoadBalancerReadyCondition, metav1.ConditionTrue, "Skipped")
+
+		ownerCluster := &clusterv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
+		Expect(ptr.Deref(ownerCluster.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
+	})
+
 	It("uses an externally provided control plane endpoint when load balancer creation is disabled and initializes control plane", func() {
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -248,6 +280,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("returns an error for backoff when external control plane endpoint connectivity check fails", func() {
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -268,6 +301,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("skips connectivity check when control plane is already initialized", func() {
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -299,6 +333,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("skips control plane initialization when cluster has a controlPlaneRef", func() {
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
 		ownerCluster := &clusterv1.Cluster{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
 		ownerCluster.Spec.ControlPlaneRef = clusterv1.ContractVersionedObjectReference{
