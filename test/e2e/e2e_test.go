@@ -379,6 +379,9 @@ var _ = Describe("Manager", Ordered, func() {
 				Skip("set STACKIT_E2E_SELF_AWARENESS=true to run the control plane self-awareness e2e test")
 			}
 
+			restoreFeatureGate := enableControllerFeatureGate(namespace, "capstk-controller-manager", "ControlPlaneSelfAwareness")
+			defer restoreFeatureGate()
+
 			ns := envDefault("STACKIT_E2E_NAMESPACE", "default")
 			projectID := requiredEnv("STACKIT_PROJECT_ID")
 			region := envDefault("STACKIT_REGION", "eu01")
@@ -3023,4 +3026,85 @@ type tokenRequest struct {
 	Status struct {
 		Token string `json:"token"`
 	} `json:"status"`
+}
+
+func enableControllerFeatureGate(ns, deploymentName, gate string) func() {
+	By(fmt.Sprintf("enabling feature gate %s on deployment/%s in %s", gate, deploymentName, ns))
+	cmd := exec.Command("kubectl", "-n", ns, "get", "deployment", deploymentName, "-o", "json")
+	output, err := utils.Run(cmd)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to inspect deployment %s/%s", ns, deploymentName)
+
+	var deployment struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name string   `json:"name"`
+						Args []string `json:"args"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	ExpectWithOffset(1, json.Unmarshal([]byte(output), &deployment)).To(Succeed())
+	ExpectWithOffset(1, deployment.Spec.Template.Spec.Containers).NotTo(BeEmpty(), "Deployment %s/%s has no containers", ns, deploymentName)
+
+	containerName := deployment.Spec.Template.Spec.Containers[0].Name
+	origArgs := append([]string(nil), deployment.Spec.Template.Spec.Containers[0].Args...)
+	updatedArgs := withFeatureGateArg(origArgs, gate)
+
+	patchDeploymentContainerArgs(ns, deploymentName, containerName, updatedArgs)
+	waitForDeploymentRollout(ns, deploymentName)
+
+	return func() {
+		By(fmt.Sprintf("restoring original args on deployment/%s in %s", deploymentName, ns))
+		patchDeploymentContainerArgs(ns, deploymentName, containerName, origArgs)
+		waitForDeploymentRollout(ns, deploymentName)
+	}
+}
+
+func withFeatureGateArg(args []string, gate string) []string {
+	updated := append([]string(nil), args...)
+	enablePair := gate + "=true"
+	disablePair := gate + "=false"
+	for i, arg := range updated {
+		if !strings.HasPrefix(arg, "--feature-gates=") {
+			continue
+		}
+		if strings.Contains(arg, disablePair) {
+			updated[i] = strings.ReplaceAll(arg, disablePair, enablePair)
+		} else if !strings.Contains(arg, enablePair) {
+			updated[i] = arg + "," + enablePair
+		}
+		return updated
+	}
+	return append(updated, "--feature-gates="+enablePair)
+}
+
+func patchDeploymentContainerArgs(ns, deploymentName, containerName string, args []string) {
+	patch := map[string]any{
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []map[string]any{
+						{
+							"name": containerName,
+							"args": args,
+						},
+					},
+				},
+			},
+		},
+	}
+	patchBytes, err := json.Marshal(patch)
+	ExpectWithOffset(2, err).NotTo(HaveOccurred())
+	cmd := exec.Command("kubectl", "-n", ns, "patch", "deployment", deploymentName, "--type=strategic", "-p", string(patchBytes))
+	_, err = utils.Run(cmd)
+	ExpectWithOffset(2, err).NotTo(HaveOccurred(), "Failed to patch args on deployment %s/%s", ns, deploymentName)
+}
+
+func waitForDeploymentRollout(ns, deploymentName string) {
+	cmd := exec.Command("kubectl", "rollout", "status", "deployment/"+deploymentName, "-n", ns, "--timeout=5m")
+	_, err := utils.Run(cmd)
+	ExpectWithOffset(2, err).NotTo(HaveOccurred(), "Deployment %s/%s did not roll out", ns, deploymentName)
 }
