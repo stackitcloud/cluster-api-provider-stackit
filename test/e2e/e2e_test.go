@@ -379,8 +379,7 @@ var _ = Describe("Manager", Ordered, func() {
 				Skip("set STACKIT_E2E_SELF_AWARENESS=true to run the control plane self-awareness e2e test")
 			}
 
-			restoreFeatureGate := enableControllerFeatureGate(namespace, "capstk-controller-manager", "ControlPlaneSelfAwareness")
-			defer restoreFeatureGate()
+			enableControllerFeatureGate(namespace, "capstk-controller-manager", "ControlPlaneSelfAwareness")
 
 			ns := envDefault("STACKIT_E2E_NAMESPACE", "default")
 			projectID := requiredEnv("STACKIT_PROJECT_ID")
@@ -3028,11 +3027,27 @@ type tokenRequest struct {
 	} `json:"status"`
 }
 
-func enableControllerFeatureGate(ns, deploymentName, gate string) func() {
+func enableControllerFeatureGate(ns, deploymentName, gate string) {
 	By(fmt.Sprintf("enabling feature gate %s on deployment/%s in %s", gate, deploymentName, ns))
+	err := enableControllerFeatureGateWith(ns, deploymentName, gate, utils.Run, func(restore func() error) {
+		DeferCleanup(func() {
+			By(fmt.Sprintf("restoring original args on deployment/%s in %s", deploymentName, ns))
+			ExpectWithOffset(1, restore()).To(Succeed())
+		})
+	})
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+}
+
+func enableControllerFeatureGateWith(
+	ns, deploymentName, gate string,
+	run func(*exec.Cmd) (string, error),
+	registerCleanup func(func() error),
+) error {
 	cmd := exec.Command("kubectl", "-n", ns, "get", "deployment", deploymentName, "-o", "json")
-	output, err := utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to inspect deployment %s/%s", ns, deploymentName)
+	output, err := run(cmd)
+	if err != nil {
+		return fmt.Errorf("inspect deployment %s/%s: %w", ns, deploymentName, err)
+	}
 
 	var deployment struct {
 		Spec struct {
@@ -3046,21 +3061,29 @@ func enableControllerFeatureGate(ns, deploymentName, gate string) func() {
 			} `json:"template"`
 		} `json:"spec"`
 	}
-	ExpectWithOffset(1, json.Unmarshal([]byte(output), &deployment)).To(Succeed())
-	ExpectWithOffset(1, deployment.Spec.Template.Spec.Containers).NotTo(BeEmpty(), "Deployment %s/%s has no containers", ns, deploymentName)
+	if err := json.Unmarshal([]byte(output), &deployment); err != nil {
+		return fmt.Errorf("unmarshal deployment %s/%s: %w", ns, deploymentName, err)
+	}
+	if len(deployment.Spec.Template.Spec.Containers) == 0 {
+		return fmt.Errorf("deployment %s/%s has no containers", ns, deploymentName)
+	}
 
 	containerName := deployment.Spec.Template.Spec.Containers[0].Name
 	origArgs := append([]string(nil), deployment.Spec.Template.Spec.Containers[0].Args...)
 	updatedArgs := withFeatureGateArg(origArgs, gate)
 
-	patchDeploymentContainerArgs(ns, deploymentName, containerName, updatedArgs)
-	waitForDeploymentRollout(ns, deploymentName)
-
-	return func() {
-		By(fmt.Sprintf("restoring original args on deployment/%s in %s", deploymentName, ns))
-		patchDeploymentContainerArgs(ns, deploymentName, containerName, origArgs)
-		waitForDeploymentRollout(ns, deploymentName)
+	if err := patchDeploymentContainerArgsWith(ns, deploymentName, containerName, updatedArgs, run); err != nil {
+		return err
 	}
+	// Register restoration immediately after mutating the Deployment so rollout failures still restore args.
+	registerCleanup(func() error {
+		if err := patchDeploymentContainerArgsWith(ns, deploymentName, containerName, origArgs, run); err != nil {
+			return err
+		}
+		return waitForDeploymentRolloutWith(ns, deploymentName, run)
+	})
+
+	return waitForDeploymentRolloutWith(ns, deploymentName, run)
 }
 
 func withFeatureGateArg(args []string, gate string) []string {
@@ -3081,7 +3104,7 @@ func withFeatureGateArg(args []string, gate string) []string {
 	return append(updated, "--feature-gates="+enablePair)
 }
 
-func patchDeploymentContainerArgs(ns, deploymentName, containerName string, args []string) {
+func patchDeploymentContainerArgsWith(ns, deploymentName, containerName string, args []string, run func(*exec.Cmd) (string, error)) error {
 	patch := map[string]any{
 		"spec": map[string]any{
 			"template": map[string]any{
@@ -3097,14 +3120,20 @@ func patchDeploymentContainerArgs(ns, deploymentName, containerName string, args
 		},
 	}
 	patchBytes, err := json.Marshal(patch)
-	ExpectWithOffset(2, err).NotTo(HaveOccurred())
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command("kubectl", "-n", ns, "patch", "deployment", deploymentName, "--type=strategic", "-p", string(patchBytes))
-	_, err = utils.Run(cmd)
-	ExpectWithOffset(2, err).NotTo(HaveOccurred(), "Failed to patch args on deployment %s/%s", ns, deploymentName)
+	if _, err := run(cmd); err != nil {
+		return fmt.Errorf("patch args on deployment %s/%s: %w", ns, deploymentName, err)
+	}
+	return nil
 }
 
-func waitForDeploymentRollout(ns, deploymentName string) {
+func waitForDeploymentRolloutWith(ns, deploymentName string, run func(*exec.Cmd) (string, error)) error {
 	cmd := exec.Command("kubectl", "rollout", "status", "deployment/"+deploymentName, "-n", ns, "--timeout=5m")
-	_, err := utils.Run(cmd)
-	ExpectWithOffset(2, err).NotTo(HaveOccurred(), "Deployment %s/%s did not roll out", ns, deploymentName)
+	if _, err := run(cmd); err != nil {
+		return fmt.Errorf("rollout deployment %s/%s: %w", ns, deploymentName, err)
+	}
+	return nil
 }
