@@ -25,6 +25,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -40,6 +41,7 @@ import (
 	infrastructurev1alpha1 "github.com/stackitcloud/cluster-api-provider-stackit/api/v1alpha1"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud"
 	"github.com/stackitcloud/cluster-api-provider-stackit/controller"
+	"github.com/stackitcloud/cluster-api-provider-stackit/feature"
 	webhookv1alpha1 "github.com/stackitcloud/cluster-api-provider-stackit/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
@@ -55,6 +57,11 @@ func init() {
 
 	utilruntime.Must(infrastructurev1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
+}
+
+func bindFlags(fs *pflag.FlagSet, goFS *flag.FlagSet) {
+	feature.MutableGates.AddFlag(fs)
+	fs.AddGoFlagSet(goFS)
 }
 
 // nolint:gocyclo
@@ -88,9 +95,13 @@ func main() {
 		Development: true,
 	}
 	opts.BindFlags(flag.CommandLine)
-	flag.Parse()
+	bindFlags(pflag.CommandLine, flag.CommandLine)
+	pflag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setupLog.Info("Feature gates configured",
+		string(feature.ControlPlaneSelfAwareness), feature.Gates.Enabled(feature.ControlPlaneSelfAwareness),
+	)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
