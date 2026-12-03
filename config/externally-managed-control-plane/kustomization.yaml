@@ -1,0 +1,7 @@
+resources:
+- ../default
+
+patches:
+- path: manager_feature_gates_patch.yaml
+  target:
+    kind: Deployment
