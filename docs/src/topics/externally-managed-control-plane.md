@@ -1,6 +1,6 @@
-# Control Plane Self-Awareness
+# Externally Managed Control Plane
 
-Control Plane Self-Awareness is an opt-in (`Alpha`, default `false`) feature gate (`ControlPlaneSelfAwareness`) that allows `cluster-api-provider-stackit` to verify connectivity to an externally managed control plane and mark the parent Cluster API `Cluster` as initialized.
+`ExternallyManagedControlPlane` is an opt-in (`Alpha`, default `false`) feature gate that allows `cluster-api-provider-stackit` to verify connectivity to an externally managed control plane and mark the parent Cluster API `Cluster` as initialized.
 
 ## When to use this feature
 
@@ -10,15 +10,23 @@ Control Plane Self-Awareness is an opt-in (`Alpha`, default `false`) feature gat
 
 ## How it works
 
-With `ControlPlaneSelfAwareness` enabled, if `Cluster.spec.controlPlaneRef` is omitted, `StackitCluster.spec.apiServerLoadBalancer.enabled` is `false`, and `StackitCluster.spec.controlPlaneEndpoint.host` is set, CAPSTK verifies TCP reachability to `controlPlaneEndpoint` and patches `Cluster.status.initialization.controlPlaneInitialized` to `true` (and the `ControlPlaneInitialized` condition to `True`).
+With `ExternallyManagedControlPlane` enabled, if `Cluster.spec.controlPlaneRef` is omitted, `StackitCluster.spec.apiServerLoadBalancer.enabled` is `false`, and `StackitCluster.spec.controlPlaneEndpoint.host` is set, CAPSTK verifies TCP reachability to `controlPlaneEndpoint` and patches `Cluster.status.initialization.controlPlaneInitialized` to `true` (and the `ControlPlaneInitialized` condition to `True`).
 
 ## Enabling the feature gate
 
-Enable the feature gate on the `capstk-controller-manager` Deployment by adding `--feature-gates=ControlPlaneSelfAwareness=true` to the `manager` container arguments.  
-For declarative deployments, use the built-in Kustomize overlay at `config/self-awareness`:
+Enable the feature gate on the `capstk-controller-manager` Deployment by adding `--feature-gates=ExternallyManagedControlPlane=true` to the `manager` container arguments.  
+For declarative deployments, use the built-in Kustomize overlay at `config/externally-managed-control-plane`:
 
 ```sh
-kubectl apply -k config/self-awareness
+kubectl apply -k config/externally-managed-control-plane
+```
+
+The overlay extends `config/default` with `config/externally-managed-control-plane/manager_feature_gates_patch.yaml`:
+
+```yaml
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --feature-gates=ExternallyManagedControlPlane=true
 ```
 
 The manager `ClusterRole` already includes `clusters/status` (`get`, `update`, `patch`) permissions, so no additional RBAC changes are required.
