@@ -1,0 +1,4 @@
+# Enables the ControlPlaneSelfAwareness feature gate for external control plane setups (e.g. OKD).
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --feature-gates=ControlPlaneSelfAwareness=true
