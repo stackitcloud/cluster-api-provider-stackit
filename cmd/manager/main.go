@@ -100,7 +100,7 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	setupLog.Info("Feature gates configured",
-		"ControlPlaneSelfAwareness", feature.Gates.Enabled(feature.ControlPlaneSelfAwareness),
+		"ExternallyManagedControlPlane", feature.Gates.Enabled(feature.ExternallyManagedControlPlane),
 	)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled

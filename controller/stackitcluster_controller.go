@@ -574,7 +574,7 @@ func (r *StackitClusterReconciler) reconcileDelete(ctx context.Context, clusterS
 }
 
 func isExternalControlPlane(cluster *clusterv1.Cluster, stackitCluster *infrav1.StackitCluster) bool {
-	return feature.Gates.Enabled(feature.ControlPlaneSelfAwareness) &&
+	return feature.Gates.Enabled(feature.ExternallyManagedControlPlane) &&
 		cluster != nil &&
 		!cluster.Spec.ControlPlaneRef.IsDefined() &&
 		!stackitCluster.Spec.APIServerLoadBalancer.Enabled &&

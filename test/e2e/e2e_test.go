@@ -375,17 +375,17 @@ var _ = Describe("Manager", Ordered, func() {
 		// +kubebuilder:scaffold:e2e-webhooks-checks
 
 		It("should verify external control plane connectivity and mark Cluster initialized", func() {
-			if os.Getenv("STACKIT_E2E_SELF_AWARENESS") != "true" {
-				Skip("set STACKIT_E2E_SELF_AWARENESS=true to run the control plane self-awareness e2e test")
+			if os.Getenv("STACKIT_E2E_EXTERNALLY_MANAGED_CONTROL_PLANE") != "true" {
+				Skip("set STACKIT_E2E_EXTERNALLY_MANAGED_CONTROL_PLANE=true to run the externally managed control plane e2e test")
 			}
 
-			By("enabling ControlPlaneSelfAwareness feature gate on capstk-controller-manager")
+			By("enabling ExternallyManagedControlPlane feature gate on capstk-controller-manager")
 			origArgs, err := utils.Run(exec.Command("kubectl", "-n", namespace, "get", "deployment", "capstk-controller-manager",
 				"-o", "jsonpath={.spec.template.spec.containers[0].args}"))
 			Expect(err).NotTo(HaveOccurred(), "Failed to read controller-manager args")
 			_, err = utils.Run(exec.Command("kubectl", "-n", namespace, "patch", "deployment", "capstk-controller-manager",
-				"--type=json", "-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--feature-gates=ControlPlaneSelfAwareness=true"}]`))
-			Expect(err).NotTo(HaveOccurred(), "Failed to enable ControlPlaneSelfAwareness feature gate")
+				"--type=json", "-p", `[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--feature-gates=ExternallyManagedControlPlane=true"}]`))
+			Expect(err).NotTo(HaveOccurred(), "Failed to enable ExternallyManagedControlPlane feature gate")
 			DeferCleanup(func() {
 				By("restoring original args on capstk-controller-manager")
 				_, err := utils.Run(exec.Command("kubectl", "-n", namespace, "patch", "deployment", "capstk-controller-manager",
@@ -403,7 +403,7 @@ var _ = Describe("Manager", Ordered, func() {
 			networkID := requiredEnv("STACKIT_NETWORK_ID")
 			credsName := envDefault("STACKIT_CREDENTIALS_SECRET_NAME", "stackit-credentials")
 			credsNS := envDefault("STACKIT_CREDENTIALS_SECRET_NAMESPACE", ns)
-			clusterName := fmt.Sprintf("stackit-e2e-self-aware-%d", time.Now().Unix())
+			clusterName := fmt.Sprintf("stackit-e2e-ext-cp-%d", time.Now().Unix())
 
 			fixture := fmt.Sprintf(`apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: StackitCluster
@@ -436,7 +436,7 @@ spec:
     name: %[1]s
 `, clusterName, ns, projectID, region, credsName, credsNS, networkID)
 
-			fixturePath := writeTempManifest("stackit-self-aware-e2e-*.yaml", fixture)
+			fixturePath := writeTempManifest("stackit-ext-cp-e2e-*.yaml", fixture)
 			defer func() {
 				cmd := exec.Command("kubectl", "delete", "cluster", clusterName, "-n", ns, "--ignore-not-found", "--wait=true", "--timeout=5m")
 				_, _ = utils.Run(cmd)
@@ -449,7 +449,7 @@ spec:
 			Eventually(func(g Gomega) {
 				cmd := exec.Command("kubectl", "apply", "-f", fixturePath)
 				_, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred(), "Failed to apply self-awareness fixture")
+				g.Expect(err).NotTo(HaveOccurred(), "Failed to apply externally managed control plane fixture")
 			}, 2*time.Minute, 3*time.Second).Should(Succeed())
 
 			By("verifying Cluster stays uninitialized while endpoint dial fails")

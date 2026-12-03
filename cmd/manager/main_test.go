@@ -10,7 +10,7 @@ import (
 )
 
 func TestParseFlagsWithFeatureGatesAndExistingGoFlags(t *testing.T) {
-	featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.ControlPlaneSelfAwareness, false)
+	featuregatetesting.SetFeatureGateDuringTest(t, feature.Gates, feature.ExternallyManagedControlPlane, false)
 
 	goFS := flag.NewFlagSet("test", flag.ContinueOnError)
 	var metricsAddr string
@@ -24,7 +24,7 @@ func TestParseFlagsWithFeatureGatesAndExistingGoFlags(t *testing.T) {
 	if err := pfs.Parse([]string{
 		"--leader-elect=true",
 		"--metrics-bind-address=:9090",
-		"--feature-gates=ControlPlaneSelfAwareness=true",
+		"--feature-gates=ExternallyManagedControlPlane=true",
 	}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestParseFlagsWithFeatureGatesAndExistingGoFlags(t *testing.T) {
 	if !enableLeaderElection || metricsAddr != ":9090" {
 		t.Fatalf("unexpected go flag values: leader=%v metrics=%q", enableLeaderElection, metricsAddr)
 	}
-	if !feature.Gates.Enabled(feature.ControlPlaneSelfAwareness) {
-		t.Fatal("expected ControlPlaneSelfAwareness to be enabled after parsing --feature-gates")
+	if !feature.Gates.Enabled(feature.ExternallyManagedControlPlane) {
+		t.Fatal("expected ExternallyManagedControlPlane to be enabled after parsing --feature-gates")
 	}
 }

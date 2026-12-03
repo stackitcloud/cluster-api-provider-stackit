@@ -218,7 +218,7 @@ var _ = Describe("StackitCluster Controller", func() {
 		expectCondition(got.Status.Conditions, infrav1.ClusterNetworkReadyCondition, metav1.ConditionFalse, "NetworkInUse")
 	})
 
-	It("skips control plane initialization when ControlPlaneSelfAwareness feature gate is disabled", func() {
+	It("skips control plane initialization when ExternallyManagedControlPlane feature gate is disabled", func() {
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -248,7 +248,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("uses an externally provided control plane endpoint when load balancer creation is disabled and initializes control plane", func() {
-		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ExternallyManagedControlPlane, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -280,7 +280,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("returns an error for backoff when external control plane endpoint connectivity check fails", func() {
-		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ExternallyManagedControlPlane, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -301,7 +301,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("skips connectivity check when control plane is already initialized", func() {
-		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ExternallyManagedControlPlane, true)
 		got := &infrav1.StackitCluster{}
 		Expect(k8sClient.Get(ctx, stackitKey, got)).To(Succeed())
 		got.Spec.APIServerLoadBalancer.Enabled = false
@@ -333,7 +333,7 @@ var _ = Describe("StackitCluster Controller", func() {
 	})
 
 	It("skips control plane initialization when cluster has a controlPlaneRef", func() {
-		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ControlPlaneSelfAwareness, true)
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoTB(), feature.Gates, feature.ExternallyManagedControlPlane, true)
 		ownerCluster := &clusterv1.Cluster{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: clusterName}, ownerCluster)).To(Succeed())
 		ownerCluster.Spec.ControlPlaneRef = clusterv1.ContractVersionedObjectReference{

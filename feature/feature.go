@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	// ControlPlaneSelfAwareness enables TCP connectivity verification and automatic
+	// ExternallyManagedControlPlane enables TCP connectivity verification and automatic
 	// Cluster.status.initialization.controlPlaneInitialized patching when using an
 	// external control plane without a ControlPlaneRef.
-	ControlPlaneSelfAwareness featuregate.Feature = "ControlPlaneSelfAwareness"
+	ExternallyManagedControlPlane featuregate.Feature = "ExternallyManagedControlPlane"
 )
 
 func init() {
@@ -33,5 +33,5 @@ func init() {
 }
 
 var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
-	ControlPlaneSelfAwareness: {Default: false, PreRelease: featuregate.Alpha},
+	ExternallyManagedControlPlane: {Default: false, PreRelease: featuregate.Alpha},
 }
