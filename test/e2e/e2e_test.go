@@ -2257,7 +2257,7 @@ func cleanupStackitTopologyClusterFixture(clusterName, namespace string) {
 		{"delete", "machine", "-n", namespace, "-l", "cluster.x-k8s.io/cluster-name=" + clusterName, "--ignore-not-found", "--wait=true", "--timeout=20m"},
 		{"delete", "stackitmachine", "-n", namespace, "-l", "cluster.x-k8s.io/cluster-name=" + clusterName, "--ignore-not-found", "--wait=true", "--timeout=20m"},
 		{"delete", "stackitcluster", clusterName, "-n", namespace, "--ignore-not-found", "--wait=true", "--timeout=10m"},
-		{"delete", "clusterresourceset", clusterName + "-cloud-provider-stackit", "-n", namespace, "--ignore-not-found"},
+		{"delete", "clusterresourceset", clusterName + "-cloud-provider-stackit-scoped", "-n", namespace, "--ignore-not-found"},
 		{"delete", "secret", clusterName + "-cloud-provider-stackit", "-n", namespace, "--ignore-not-found"},
 		{"delete", "secret", clusterName + "-kubeconfig", "-n", namespace, "--ignore-not-found"},
 		{"delete", "clusterclass", "stackit", "-n", namespace, "--ignore-not-found", "--wait=true", "--timeout=10m"},
