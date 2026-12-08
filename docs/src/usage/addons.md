@@ -230,8 +230,10 @@ as missing only when the lookup reports `NotFound`.
      -o 'custom-columns=TYPE:.type,DELETION_TIME:.metadata.deletionTimestamp,OWNER_UIDS:.metadata.ownerReferences[*].uid'
    ```
 
-   `<none>` means that the field is empty. If the command shows a deletion
-   time or the old owner UID, wait and run it again. If it reports `NotFound`, recreate the Secret.
+   In the lookup output, `<none>` means the column has no value.
+   If the lookup reports an error other than `NotFound`, stop and correct it
+   before you continue. Run the following command only if the lookup reports
+   `NotFound`.
 
    ```sh
    kubectl -n "${NAMESPACE}" create secret generic "${CLUSTER_NAME}-cloud-provider-stackit" \
@@ -239,9 +241,12 @@ as missing only when the lookup reports `NotFound`.
      --from-file=cloud-provider-stackit.yaml="${CCM_MANIFEST_FILE}"
    ```
 
-   If the Secret remains, set `LEGACY_CRS_UID` to the UID you recorded for
-   `${CLUSTER_NAME}-cloud-provider-stackit` in step 1. Reuse the Secret only
-   if this check prints `true`.
+   If the lookup finds the Secret, set `LEGACY_CRS_UID` to the UID you recorded
+   in step 1 for the legacy set named `${CLUSTER_NAME}-cloud-provider-stackit`.
+   If you do not have that UID, stop here. If the lookup shows a deletion
+   time or lists `LEGACY_CRS_UID` among the owner UIDs, wait and repeat the
+   lookup. Otherwise, reuse the Secret only if the following check prints
+   `true`.
 
    ```sh
    kubectl -n "${NAMESPACE}" get secret "${CLUSTER_NAME}-cloud-provider-stackit" -o json \
