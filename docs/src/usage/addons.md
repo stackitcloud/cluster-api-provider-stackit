@@ -58,10 +58,17 @@ export STACKIT_CLOUD_CONTROLLER_MANAGER_IMAGE="ghcr.io/stackitcloud/cloud-provid
 
 When using `templates/cluster-template.yaml` or `templates/cluster-template-topology.yaml`, you provide `STACKIT_NETWORK_ID` up front. The cluster template generates:
 
-1. A Cluster API `ClusterResourceSet` named `${CLUSTER_NAME}-cloud-provider-stackit`
-2. A companion `Secret` containing the pre-rendered `cloud-provider-stackit.yaml`
+1. A Cluster API `ClusterResourceSet` named `${CLUSTER_NAME}-cloud-provider-stackit-scoped`
+2. A companion `Secret` named `${CLUSTER_NAME}-cloud-provider-stackit` containing the pre-rendered `cloud-provider-stackit.yaml`
 
 As soon as the workload cluster API server is reachable, Cluster API automatically applies the CCM manifest into the workload cluster. No manual intervention is needed.
+
+The resource set selects a Cluster only if its `cluster.x-k8s.io/cluster-name`
+label matches the Cluster name used to render the resource set and its
+`cluster-api-provider-stackit/cloud-provider-stackit` label is set to `"scoped"`.
+For an existing Cluster, follow the [migration steps](#migrate-legacy-ccm-resource-sets).
+Do not apply an updated template to it first. That changes its CCM label while
+the legacy resource set still exists.
 
 ---
 
@@ -89,7 +96,13 @@ You can provide the CCM manifest using either of two methods:
 
 #### Method A: Via ClusterResourceSet Secret (Recommended)
 
-Since `cluster-template-managed-network.yaml` already defined a `ClusterResourceSet` looking for a Secret named `${CLUSTER_NAME}-cloud-provider-stackit`, create that Secret in the management cluster. The ClusterResourceSet controller will automatically push it to the workload cluster:
+The managed-network template defines a `ClusterResourceSet` named
+`${CLUSTER_NAME}-cloud-provider-stackit-scoped`. Create its source Secret named
+`${CLUSTER_NAME}-cloud-provider-stackit` in the management cluster. Cluster API
+reads the Secret and applies the manifest it contains to the workload cluster.
+For a Cluster created from an earlier template, follow the
+[migration steps](#migrate-legacy-ccm-resource-sets) instead. Do not apply the
+updated template to that Cluster first.
 
 ```sh
 # Render the addon manifest using envsubst and create the CRS Secret
@@ -117,6 +130,246 @@ clusterctl get kubeconfig "${CLUSTER_NAME}" \
 envsubst < templates/addons/cloud-provider-stackit.yaml \
   | kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" apply -f -
 ```
+
+## Migrate legacy CCM resource sets
+
+A legacy resource set that selects only by the CCM opt-in label value `"true"`
+can match every Cluster in its management namespace that has this label.
+Cluster API applies the set's CCM manifest to each match. Legacy topology sets
+also select by Cluster name. They stop matching when the Cluster's opt-in value
+changes to `"scoped"`, the value in the updated templates.
+
+If a legacy set selects only by the opt-in label, migrate every Cluster that it
+matches in one maintenance window. If you migrate only some of those Clusters,
+the others can keep another Cluster's CCM configuration and credentials.
+Replace the legacy sets because Cluster API rejects changes to their selectors.
+Complete steps 1 through 3 for the whole namespace before you change any
+Cluster labels.
+
+Use `clusterctl`, `kubectl`, `jq` 1.6 or later, `yq` v4, and `envsubst`. Check the
+management context with `kubectl config current-context`. Set and export
+`NAMESPACE` before you start, and run the procedure once for each management
+namespace that has legacy sets. Set and export `CLUSTER_NAME` for the Cluster you
+are working on. After you save the manifests, set `CCM_MANIFEST_FILE` to the path
+for that Cluster before you run its migration commands. Treat a source Secret
+as missing only when the lookup reports `NotFound`.
+
+1. List Clusters with the old CCM opt-in label. Use your install notes to
+   choose one CCM delivery method for each Cluster. The method you choose
+   determines which instructions to follow in steps 4, 5, 7, and 8. Do not
+   choose the method from whether a resource set exists. A Cluster that uses
+   direct apply can also have one.
+
+   Record the name and UID of each legacy CCM resource set. Earlier templates
+   named the legacy set for each Cluster `${CLUSTER_NAME}-cloud-provider-stackit`.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" get clusters \
+     -l cluster-api-provider-stackit/cloud-provider-stackit=true \
+     -o custom-columns=NAME:.metadata.name
+   legacy_crs_json=$(kubectl -n "${NAMESPACE}" get clusterresourcesets -o json) &&
+     printf '%s\n' "${legacy_crs_json}" | jq -r '.items[] |
+       select(.metadata.name | endswith("-cloud-provider-stackit")) |
+       select(.spec.clusterSelector.matchLabels["cluster-api-provider-stackit/cloud-provider-stackit"] == "true") |
+       [.metadata.name, .metadata.uid] | @tsv'
+   ```
+
+2. Save the intended CCM manifest for each affected Cluster in a private file.
+   If a Cluster uses a resource set, save the manifest from its management
+   source Secret.
+
+   ```sh
+   CCM_MANIFEST_FILE=$(mktemp) &&
+     kubectl -n "${NAMESPACE}" get secret "${CLUSTER_NAME}-cloud-provider-stackit" -o json \
+       | jq -je '.data["cloud-provider-stackit.yaml"] | select(length > 0) | @base64d' \
+       > "${CCM_MANIFEST_FILE}" &&
+     printf '%s\n' "${CCM_MANIFEST_FILE}"
+   ```
+
+   Use the path the save command prints. If the command fails, do not use the
+   file it created. If the save fails for a reason other than `NotFound`,
+   fix the error before you continue.
+
+   Skip the next command unless the Cluster uses direct apply or the Secret
+   lookup reports `NotFound`. In those cases, use the original manifest or
+   render it again from that Cluster's inputs.
+   For a managed network, [retrieve the network ID](#step-1-retrieve-the-provisioned-network-id)
+   before rendering. Before you save a fresh render, check that every
+   [configuration variable](#configuration-variables) is exported and has a value
+   for this Cluster. `envsubst` leaves an empty value when a variable is missing.
+
+   ```sh
+   CCM_MANIFEST_FILE=$(mktemp) &&
+     envsubst < templates/addons/cloud-provider-stackit.yaml > "${CCM_MANIFEST_FILE}" &&
+     printf '%s\n' "${CCM_MANIFEST_FILE}"
+   ```
+
+   If someone supplied or edited the source Secret, verify that the manifest
+   has the intended configuration and credentials for the Cluster. Record each
+   manifest path by Cluster name. Confirm you have a saved manifest for every
+   affected Cluster before you delete any set.
+
+3. Set `LEGACY_CRS_NAME` to each recorded legacy set name in turn. Delete the
+   set and wait for deletion.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" delete clusterresourceset "${LEGACY_CRS_NAME}" \
+     --wait=true --ignore-not-found
+   ```
+
+   Run the `legacy_crs_json` command from step 1 again. Keep the old Cluster
+   labels until that command succeeds and lists no legacy CCM resource sets.
+   Cluster API uses those labels to find the binding entries it removes.
+   The CCM resources already applied to the workload clusters stay in place.
+
+4. For each Cluster that uses a resource set, check its source Secret.
+   Deleting the legacy set can delete a source Secret that the set owns.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" get secret "${CLUSTER_NAME}-cloud-provider-stackit" \
+     -o 'custom-columns=TYPE:.type,DELETION_TIME:.metadata.deletionTimestamp,OWNER_UIDS:.metadata.ownerReferences[*].uid'
+   ```
+
+   In the lookup output, `<none>` means the column has no value.
+   If the lookup reports an error other than `NotFound`, stop and correct it
+   before you continue. Run the following command only if the lookup reports
+   `NotFound`.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" create secret generic "${CLUSTER_NAME}-cloud-provider-stackit" \
+     --type=addons.cluster.x-k8s.io/resource-set \
+     --from-file=cloud-provider-stackit.yaml="${CCM_MANIFEST_FILE}"
+   ```
+
+   If the lookup finds the Secret, set `LEGACY_CRS_UID` to the UID you recorded
+   in step 1 for the legacy set named `${CLUSTER_NAME}-cloud-provider-stackit`.
+   If you do not have that UID, stop here. If the lookup shows a deletion
+   time or lists `LEGACY_CRS_UID` among the owner UIDs, wait and repeat the
+   lookup. Otherwise, reuse the Secret only if the following check prints
+   `true`.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" get secret "${CLUSTER_NAME}-cloud-provider-stackit" -o json \
+     | jq -e --arg uid "${LEGACY_CRS_UID}" --rawfile manifest "${CCM_MANIFEST_FILE}" '
+         ($uid | length > 0) and .metadata.deletionTimestamp == null and
+         all((.metadata.ownerReferences // [])[]; .uid != $uid) and
+         .type == "addons.cluster.x-k8s.io/resource-set" and
+         .data == {"cloud-provider-stackit.yaml": ($manifest | @base64)}
+       '
+   ```
+
+   If the check prints `false`, use the output of the first command to find the
+   cause. When the type is `addons.cluster.x-k8s.io/resource-set`, no deletion
+   time shows, and the old owner UID is absent, the data differs from the saved
+   manifest.
+
+   If the data differs, correct it where you manage the Secret. If the type
+   differs, the person or tool that manages the Secret must replace it.
+   Kubernetes does not let you change a Secret's type. If the first command
+   shows another owner UID, coordinate the replacement with the team that
+   manages that resource. Run the reuse check again after you correct or
+   replace the Secret.
+
+5. For each Cluster that uses a resource set, label its management `Cluster`
+   and apply the scoped set after you create or verify the source Secret.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" label cluster "${CLUSTER_NAME}" --overwrite \
+     "cluster.x-k8s.io/cluster-name=${CLUSTER_NAME}" \
+     'cluster-api-provider-stackit/cloud-provider-stackit=scoped' &&
+   envsubst '${CLUSTER_NAME} ${NAMESPACE}' <<'YAML' | kubectl -n "${NAMESPACE}" apply -f -
+   apiVersion: addons.cluster.x-k8s.io/v1beta2
+   kind: ClusterResourceSet
+   metadata:
+     name: ${CLUSTER_NAME}-cloud-provider-stackit-scoped
+     namespace: ${NAMESPACE}
+   spec:
+     strategy: Reconcile
+     clusterSelector:
+       matchLabels:
+         cluster.x-k8s.io/cluster-name: ${CLUSTER_NAME}
+         cluster-api-provider-stackit/cloud-provider-stackit: "scoped"
+     resources:
+       - kind: Secret
+         name: ${CLUSTER_NAME}-cloud-provider-stackit
+   YAML
+   ```
+
+6. Get the kubeconfig for each affected workload cluster if you do not have it.
+   Use `"${CLUSTER_NAME}.kubeconfig"` for the workload commands below.
+
+   ```sh
+   (umask 077; clusterctl get kubeconfig "${CLUSTER_NAME}" -n "${NAMESPACE}" \
+     > "${CLUSTER_NAME}.kubeconfig")
+   ```
+
+7. For each affected Cluster that uses direct apply, remove the old CCM opt-in
+   label and reapply its saved manifest. A legacy set may have overwritten that
+   Cluster's CCM resources.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" label cluster "${CLUSTER_NAME}" \
+     cluster-api-provider-stackit/cloud-provider-stackit- &&
+   kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" apply -f "${CCM_MANIFEST_FILE}"
+   ```
+
+8. For each Cluster that uses a resource set, check the source Secret's record
+   in the new binding. Repeat the command until it prints `true`. If the result
+   stays empty or `false`, or the binding lookup keeps reporting `NotFound`,
+   check the resource set, the source Secret, and the workload API before
+   continuing.
+
+   ```sh
+   kubectl -n "${NAMESPACE}" get clusterresourcesetbinding "${CLUSTER_NAME}" -o json \
+     | jq -e --arg set "${CLUSTER_NAME}-cloud-provider-stackit-scoped" \
+         --arg secret "${CLUSTER_NAME}-cloud-provider-stackit" '
+         .spec.bindings[] | select(.clusterResourceSetName == $set) |
+         .resources[] | select(.kind == "Secret" and .name == $secret) | .applied == true
+       '
+   ```
+
+9. For every affected workload cluster, compare its CCM configuration and key
+   with the saved manifest. The check prints a match result without printing
+   credential values.
+
+   ```sh
+   (
+     set +x
+     saved_config=$(yq -er 'select(.kind == "ConfigMap" and .metadata.name == "stackit-cloud-config") |
+       .data["cloud.yaml"] | select(. != "")' "${CCM_MANIFEST_FILE}") &&
+     live_config=$(kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" -n kube-system \
+       get configmap stackit-cloud-config -o json | jq -er '.data["cloud.yaml"] | select(length > 0)') &&
+     saved_key=$(yq -er 'select(.kind == "Secret" and .metadata.name == "stackit-cloud-secret") |
+       .data["sa_key.json"] | select(. != "")' "${CCM_MANIFEST_FILE}") &&
+     live_key=$(kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" -n kube-system \
+       get secret stackit-cloud-secret -o json | jq -er '.data["sa_key.json"] | select(length > 0)') &&
+     [ "$saved_config" = "$live_config" ] && [ "$saved_key" = "$live_key" ]
+   ) && printf '%s\n' 'CCM configuration and credential match the saved manifest' || {
+     printf '%s\n' 'Could not verify the CCM configuration and credential' >&2
+     false
+   }
+   ```
+
+   If the check fails and prints no other error, the live values differ from
+   the saved manifest. Apply the saved manifest to the workload cluster, then
+   run the check again.
+
+   ```sh
+   kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" apply -f "${CCM_MANIFEST_FILE}"
+   ```
+
+   Restart the existing CCM Deployment after the check reports a match.
+
+   ```sh
+   kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" -n kube-system \
+     rollout restart deployment/stackit-cloud-controller-manager &&
+   kubectl --kubeconfig "${CLUSTER_NAME}.kubeconfig" -n kube-system \
+     rollout status deployment/stackit-cloud-controller-manager
+   ```
+
+If a step fails, correct the problem and resume from that step with the saved
+manifests. After you verify every affected CCM rollout, remove the saved
+manifests and any kubeconfig files you created for this migration.
 
 ---
 
