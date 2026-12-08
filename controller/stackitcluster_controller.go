@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -30,9 +32,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	clusterutil "sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/collections"
+	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -50,6 +54,7 @@ import (
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/loadbalancer"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/network"
 	"github.com/stackitcloud/cluster-api-provider-stackit/cloud/services/shared"
+	"github.com/stackitcloud/cluster-api-provider-stackit/feature"
 	"github.com/stackitcloud/cluster-api-provider-stackit/scope"
 	"github.com/stackitcloud/cluster-api-provider-stackit/util"
 )
@@ -62,6 +67,18 @@ type StackitClusterReconciler struct {
 	// CloudClientFactory builds a cloud.Client from parsed credentials. It is
 	// injected so tests can swap in the in-memory fake.
 	CloudClientFactory cloud.Factory
+
+	// DialContext dials a network address with a context. Injected for unit testing.
+	DialContext func(ctx context.Context, netw, addr string) (net.Conn, error)
+}
+
+func (r *StackitClusterReconciler) dialContext(ctx context.Context, netw, addr string) (net.Conn, error) {
+	if r.DialContext != nil {
+		return r.DialContext(ctx, netw, addr)
+	}
+	var dialer net.Dialer
+	dialer.Timeout = 5 * time.Second
+	return dialer.DialContext(ctx, netw, addr)
 }
 
 // SetupWithManager registers the controller with the manager.
@@ -84,6 +101,7 @@ func (r *StackitClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=stackitclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=stackitclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
@@ -426,6 +444,10 @@ func (r *StackitClusterReconciler) reconcileNormal(ctx context.Context, clusterS
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.ensureControlPlaneInitialized(ctx, clusterScope); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if result, ready, err := r.reconcileBastion(ctx, clusterScope); err != nil {
 		log.Error(err, "Failed to reconcile bastion",
 			"cluster", stackitCluster.Name,
@@ -549,4 +571,57 @@ func (r *StackitClusterReconciler) reconcileDelete(ctx context.Context, clusterS
 	}
 	controllerutil.RemoveFinalizer(stackitCluster, infrav1.ClusterFinalizer)
 	return ctrl.Result{}, nil
+}
+
+func isExternalControlPlane(cluster *clusterv1.Cluster, stackitCluster *infrav1.StackitCluster) bool {
+	return feature.Gates.Enabled(feature.ExternallyManagedControlPlane) &&
+		cluster != nil &&
+		!cluster.Spec.ControlPlaneRef.IsDefined() &&
+		!stackitCluster.Spec.APIServerLoadBalancer.Enabled &&
+		stackitCluster.Spec.ControlPlaneEndpoint.Host != ""
+}
+
+func (r *StackitClusterReconciler) ensureControlPlaneInitialized(ctx context.Context, clusterScope *scope.ClusterScope) error {
+	cluster := clusterScope.Cluster
+	stackitCluster := clusterScope.StackitCluster
+	if !isExternalControlPlane(cluster, stackitCluster) {
+		return nil
+	}
+
+	if ptr.Deref(cluster.Status.Initialization.ControlPlaneInitialized, false) &&
+		meta.IsStatusConditionTrue(cluster.Status.Conditions, clusterv1.ClusterControlPlaneInitializedCondition) {
+		return nil
+	}
+
+	endpoint := stackitCluster.Spec.ControlPlaneEndpoint
+	port := endpoint.Port
+	if port == 0 {
+		port = loadbalancer.DefaultAPIServerPort
+	}
+	addr := net.JoinHostPort(endpoint.Host, strconv.Itoa(int(port)))
+
+	conn, err := r.dialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("verify control plane endpoint connectivity %s: %w", addr, err)
+	}
+	_ = conn.Close()
+
+	patchHelper, err := patch.NewHelper(cluster, r.Client)
+	if err != nil {
+		return fmt.Errorf("create cluster patch helper: %w", err)
+	}
+	cluster.Status.Initialization.ControlPlaneInitialized = new(true)
+	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
+		Type:               clusterv1.ClusterControlPlaneInitializedCondition,
+		Status:             metav1.ConditionTrue,
+		Reason:             clusterv1.ClusterControlPlaneInitializedReason,
+		ObservedGeneration: cluster.Generation,
+	})
+	if err := patchHelper.Patch(ctx, cluster, patch.WithOwnedConditions{Conditions: []string{
+		clusterv1.ClusterControlPlaneInitializedCondition,
+	}}); err != nil {
+		return fmt.Errorf("patch cluster status controlPlaneInitialized: %w", err)
+	}
+	logf.FromContext(ctx).Info("Patched cluster controlPlaneInitialized to true", "cluster", cluster.Name, "endpoint", addr)
+	return nil
 }
