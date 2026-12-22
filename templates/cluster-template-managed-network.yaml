@@ -4,7 +4,8 @@ metadata:
   name: ${CLUSTER_NAME}
   namespace: ${NAMESPACE}
   labels:
-    cluster-api-provider-stackit/cloud-provider-stackit: "true"
+    cluster.x-k8s.io/cluster-name: ${CLUSTER_NAME}
+    cluster-api-provider-stackit/cloud-provider-stackit: "scoped"
 spec:
   clusterNetwork:
     pods:
@@ -245,13 +246,14 @@ spec:
 apiVersion: addons.cluster.x-k8s.io/v1beta2
 kind: ClusterResourceSet
 metadata:
-  name: ${CLUSTER_NAME}-cloud-provider-stackit
+  name: ${CLUSTER_NAME}-cloud-provider-stackit-scoped
   namespace: ${NAMESPACE}
 spec:
   strategy: Reconcile
   clusterSelector:
     matchLabels:
-      cluster-api-provider-stackit/cloud-provider-stackit: "true"
+      cluster.x-k8s.io/cluster-name: ${CLUSTER_NAME}
+      cluster-api-provider-stackit/cloud-provider-stackit: "scoped"
   resources:
     - kind: Secret
       name: ${CLUSTER_NAME}-cloud-provider-stackit
